@@ -5,6 +5,7 @@ import random
 import string
 import secrets
 import io
+from datetime import datetime, timedelta
 from flask import render_template, request, redirect, url_for, flash, session, send_file
 from flask_mail import Message
 from captcha.image import ImageCaptcha
@@ -20,10 +21,26 @@ def init_db():
                       username TEXT UNIQUE, 
                       password_hash BLOB,
                       is_active INTEGER DEFAULT 0,
-                      activation_token TEXT)''')
+                      activation_token TEXT,
+                      failed_attempts INTEGER DEFAULT 0,
+                      lockout_until TIMESTAMP)''')
+        
+        c.execute('''CREATE TABLE IF NOT EXISTS login_logs
+                     (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      username TEXT,
+                      ip_address TEXT,
+                      attempt_time TIMESTAMP,
+                      status TEXT)''')
         conn.commit()
 
 init_db()
+
+def log_attempt(username, ip, status):
+    with sqlite3.connect(DB_NAME) as conn:
+        c = conn.cursor()
+        c.execute("INSERT INTO login_logs (username, ip_address, attempt_time, status) VALUES (?, ?, ?, ?)",
+                  (username, ip, datetime.now(), status))
+        conn.commit()
 
 def validate_password(password):
     if len(password) < 8:
@@ -72,8 +89,8 @@ def register():
         try:
             with sqlite3.connect(DB_NAME) as conn:
                 c = conn.cursor()
-                c.execute("""INSERT INTO users (username, password_hash, is_active, activation_token) 
-                             VALUES (?, ?, 0, ?)""", (username, hashed_pw, activation_token))
+                c.execute("""INSERT INTO users (username, password_hash, is_active, activation_token, failed_attempts) 
+                             VALUES (?, ?, 0, ?, 0)""", (username, hashed_pw, activation_token))
                 conn.commit()
 
             activate_url = url_for('activate_account', token=activation_token, _external=True)
@@ -82,7 +99,7 @@ def register():
                 msg = Message("Account Activation", recipients=[username])
                 msg.body = f"To activate your account, please click the following link: {activate_url}"
                 mail.send(msg)
-                flash(f'Activation email sent to {username}. Please check your inbox.', 'info')
+                flash(f'Activation email sent to {username}.', 'info')
             except Exception as e:
                 print(f"\n{'='*40}")
                 print(f"SMTP ERROR (Test Mode): {e}")
@@ -120,27 +137,80 @@ def login():
     if request.method == 'POST':
         username = request.form['username']
         password_candidate = request.form['password']
+        user_ip = request.remote_addr
 
         with sqlite3.connect(DB_NAME) as conn:
             c = conn.cursor()
-            c.execute("SELECT password_hash, is_active FROM users WHERE username = ?", (username,))
+            c.execute("""SELECT id, password_hash, is_active, failed_attempts, lockout_until 
+                         FROM users WHERE username = ?""", (username,))
             user_data = c.fetchone()
 
         if user_data is None:
-            flash('User not found. Please register.', 'info')
-            return redirect(url_for('register'))
+            log_attempt(username, user_ip, "FAILURE - User not found")
+            flash('User not found or invalid credentials.', 'error')
+            return redirect(url_for('login'))
 
-        stored_hash = user_data[0]
-        is_active = user_data[1]
+        user_id = user_data[0]
+        stored_hash = user_data[1]
+        is_active = user_data[2]
+        failed_attempts = user_data[3]
+        lockout_until = user_data[4]
+
+        if lockout_until:
+            lockout_time = datetime.strptime(lockout_until, '%Y-%m-%d %H:%M:%S.%f')
+            if datetime.now() < lockout_time:
+                wait_seconds = (lockout_time - datetime.now()).seconds
+                log_attempt(username, user_ip, "BLOCKED - Attempt during lockout")
+                flash(f'Account locked due to too many failed attempts. Try again in {wait_seconds // 60} minutes.', 'error')
+                return redirect(url_for('login'))
 
         if bcrypt.checkpw(password_candidate.encode('utf-8'), stored_hash):
             if is_active == 0:
+                log_attempt(username, user_ip, "FAILURE - Account inactive")
                 flash('Account not activated! Check your email or console.', 'warning')
                 return redirect(url_for('login'))
-            
-            return f"<h1>Welcome, {username}! You have successfully logged in.</h1>"
+
+            with sqlite3.connect(DB_NAME) as conn:
+                c = conn.cursor()
+                c.execute("UPDATE users SET failed_attempts = 0, lockout_until = NULL WHERE id = ?", (user_id,))
+                conn.commit()
+
+            log_attempt(username, user_ip, "SUCCESS")
+            return f"<h1>Welcome, {username}!</h1> <br> <a href='/logs'>View Login Logs (Admin)</a>"
+        
         else:
-            flash('Invalid password!', 'error')
+            failed_attempts += 1
+            log_msg = "FAILURE - Bad password"
+            
+            with sqlite3.connect(DB_NAME) as conn:
+                c = conn.cursor()
+                
+                if failed_attempts >= 3:
+                    lockout_time = datetime.now() + timedelta(minutes=15)
+                    c.execute("UPDATE users SET failed_attempts = ?, lockout_until = ? WHERE id = ?", 
+                              (failed_attempts, lockout_time, user_id))
+                    log_msg = "LOCKED OUT - 3 failed attempts"
+                    flash('Too many failed attempts! Account locked for 15 minutes.', 'error')
+                else:
+                    c.execute("UPDATE users SET failed_attempts = ? WHERE id = ?", (failed_attempts, user_id))
+                    flash(f'Invalid password! Attempts remaining: {3 - failed_attempts}', 'error')
+                
+                conn.commit()
+            
+            log_attempt(username, user_ip, log_msg)
             return redirect(url_for('login'))
 
     return render_template('login.html')
+
+@app.route('/logs')
+def view_logs():
+    with sqlite3.connect(DB_NAME) as conn:
+        c = conn.cursor()
+        c.execute("SELECT * FROM login_logs ORDER BY attempt_time DESC")
+        logs = c.fetchall()
+    
+    html = "<h2>Login Audit Log</h2><table border='1'><tr><th>ID</th><th>User</th><th>IP</th><th>Time</th><th>Status</th></tr>"
+    for row in logs:
+        html += f"<tr><td>{row[0]}</td><td>{row[1]}</td><td>{row[2]}</td><td>{row[3]}</td><td>{row[4]}</td></tr>"
+    html += "</table><br><a href='/login'>Back</a>"
+    return html

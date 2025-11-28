@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Registration</title>
+</head>
+<body>
+    <h2>Registration</h2>
+    
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            <ul>
+            {% for category, message in messages %}
+                <li style="color: {{ 'red' if category == 'error' else 'green' }}">{{ message }}</li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+    {% endwith %}
+
+    <form method="POST">
+        <label>Login:</label><br>
+        <input type="text" name="username" required><br><br>
+        
+        <label>Password:</label><br>
+        <input type="password" name="password" required><br>
+        <small style="color: grey;">Requirements: >8 characters, A-Z, a-z, 0-9, special character</small><br><br>
+        
+        <label>Перевірка на бота:</label><br>
+        <img src="{{ url_for('captcha_image') }}" alt="CAPTCHA" style="border: 1px solid #ccc; margin-bottom: 5px;"><br>
+        <label>Введіть символи з картинки:</label><br>
+        <input type="text" name="captcha" required autocomplete="off"><br><br>
+        <button type="submit">Register</button>
+    </form>
+    <p>Already have an account?<a href="{{ url_for('login') }}">Log in</a></p>
+</body>
+</html>

@@ -4,3 +4,5 @@ __pycache__/
 .flaskenv
 data/
 .env
+.gitignore
+users.db

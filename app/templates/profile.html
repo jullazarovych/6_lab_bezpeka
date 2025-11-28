@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>User Profile</title>
+    <style>
+        body { font-family: sans-serif; padding: 20px; }
+        .container { border: 1px solid #ccc; padding: 20px; width: 450px; margin-top: 20px; border-radius: 5px; }
+        .success { color: green; } 
+        .error { color: red; }
+        .info { color: blue; }
+    </style>
+</head>
+<body>
+    <h1>Welcome, {{ username }}!</h1>
+    
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            {% for category, message in messages %}
+                <p class="{{ category }}">{{ message }}</p>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+
+    <div class="container">
+        <h3>Security Settings (2FA)</h3>
+        
+        <p>Status: 
+            {% if is_2fa_enabled %}
+                <strong style="color: green;">ENABLED</strong>
+            {% else %}
+                <strong style="color: red;">DISABLED</strong>
+            {% endif %}
+        </p>
+
+        {% if not is_2fa_enabled %}
+            <p>1. Install Google Authenticator on your phone.</p>
+            <p>2. Scan this QR code:</p>
+            <img src="data:image/png;base64, {{ qr_code }}" width="200" style="border: 1px solid #eee"><br>
+            <small>Or enter key manually: {{ secret }}</small>
+        {% endif %}
+
+        <form method="POST" style="margin-top: 20px;">
+            {% if is_2fa_enabled %}
+                <button type="submit" name="action" value="disable" style="background: #ffcccc; padding: 5px 10px;">Disable 2FA</button>
+            {% else %}
+                <button type="submit" name="action" value="enable" style="background: #ccffcc; padding: 5px 10px;">Enable 2FA</button>
+            {% endif %}
+        </form>
+    </div>
+
+    <br>
+    <a href="/logs">View Audit Logs (Admin)</a><br><br>
+    <a href="/logout">Logout</a>
+</body>
+</html>

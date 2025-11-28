@@ -5,6 +5,9 @@ import random
 import string
 import secrets
 import io
+import pyotp
+import qrcode
+import base64
 from datetime import datetime, timedelta
 from flask import render_template, request, redirect, url_for, flash, session, send_file
 from flask_mail import Message
@@ -23,7 +26,9 @@ def init_db():
                       is_active INTEGER DEFAULT 0,
                       activation_token TEXT,
                       failed_attempts INTEGER DEFAULT 0,
-                      lockout_until TIMESTAMP)''')
+                      lockout_until TIMESTAMP,
+                      totp_secret TEXT,
+                      is_2fa_enabled INTEGER DEFAULT 0)''')
         
         c.execute('''CREATE TABLE IF NOT EXISTS login_logs
                      (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,7 +146,7 @@ def login():
 
         with sqlite3.connect(DB_NAME) as conn:
             c = conn.cursor()
-            c.execute("""SELECT id, password_hash, is_active, failed_attempts, lockout_until 
+            c.execute("""SELECT id, password_hash, is_active, failed_attempts, lockout_until, is_2fa_enabled 
                          FROM users WHERE username = ?""", (username,))
             user_data = c.fetchone()
 
@@ -150,18 +155,14 @@ def login():
             flash('User not found or invalid credentials.', 'error')
             return redirect(url_for('login'))
 
-        user_id = user_data[0]
-        stored_hash = user_data[1]
-        is_active = user_data[2]
-        failed_attempts = user_data[3]
-        lockout_until = user_data[4]
+        user_id, stored_hash, is_active, failed_attempts, lockout_until, is_2fa_enabled = user_data
 
         if lockout_until:
             lockout_time = datetime.strptime(lockout_until, '%Y-%m-%d %H:%M:%S.%f')
             if datetime.now() < lockout_time:
                 wait_seconds = (lockout_time - datetime.now()).seconds
                 log_attempt(username, user_ip, "BLOCKED - Attempt during lockout")
-                flash(f'Account locked due to too many failed attempts. Try again in {wait_seconds // 60} minutes.', 'error')
+                flash(f'Account locked. Try again in {wait_seconds // 60} minutes.', 'error')
                 return redirect(url_for('login'))
 
         if bcrypt.checkpw(password_candidate.encode('utf-8'), stored_hash):
@@ -175,8 +176,13 @@ def login():
                 c.execute("UPDATE users SET failed_attempts = 0, lockout_until = NULL WHERE id = ?", (user_id,))
                 conn.commit()
 
-            log_attempt(username, user_ip, "SUCCESS")
-            return f"<h1>Welcome, {username}!</h1> <br> <a href='/logs'>View Login Logs (Admin)</a>"
+            if is_2fa_enabled == 1:
+                session['pre_2fa_user_id'] = user_id
+                return redirect(url_for('verify_2fa'))
+            else:
+                session['user_id'] = user_id
+                log_attempt(username, user_ip, "SUCCESS")
+                return redirect(url_for('profile'))
         
         else:
             failed_attempts += 1
@@ -202,6 +208,78 @@ def login():
 
     return render_template('login.html')
 
+@app.route('/verify-2fa', methods=['GET', 'POST'])
+def verify_2fa():
+    if 'pre_2fa_user_id' not in session:
+        return redirect(url_for('login'))
+
+    if request.method == 'POST':
+        code = request.form['code']
+        user_id = session['pre_2fa_user_id']
+
+        with sqlite3.connect(DB_NAME) as conn:
+            c = conn.cursor()
+            c.execute("SELECT username, totp_secret FROM users WHERE id = ?", (user_id,))
+            user = c.fetchone()
+
+        username = user[0]
+        secret = user[1]
+
+        totp = pyotp.TOTP(secret)
+        if totp.verify(code):
+            session.pop('pre_2fa_user_id', None)
+            session['user_id'] = user_id
+            log_attempt(username, request.remote_addr, "SUCCESS (2FA)")
+            return redirect(url_for('profile'))
+        else:
+            flash('Invalid 2FA Code!', 'error')
+            log_attempt(username, request.remote_addr, "FAILURE (2FA)")
+
+    return render_template('verify_2fa.html')
+
+@app.route('/profile', methods=['GET', 'POST'])
+def profile():
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+
+    user_id = session['user_id']
+
+    with sqlite3.connect(DB_NAME) as conn:
+        c = conn.cursor()
+        c.execute("SELECT username, totp_secret, is_2fa_enabled FROM users WHERE id = ?", (user_id,))
+        user_data = c.fetchone()
+    
+    username, secret, is_enabled = user_data
+
+    if not secret:
+        secret = pyotp.random_base32()
+        with sqlite3.connect(DB_NAME) as conn:
+            conn.execute("UPDATE users SET totp_secret = ? WHERE id = ?", (secret, user_id))
+            conn.commit()
+
+    if request.method == 'POST':
+        action = request.form.get('action')
+        if action == 'enable':
+            with sqlite3.connect(DB_NAME) as conn:
+                conn.execute("UPDATE users SET is_2fa_enabled = 1 WHERE id = ?", (user_id,))
+                conn.commit()
+            is_enabled = 1
+            flash('Two-Factor Authentication Enabled!', 'success')
+        elif action == 'disable':
+            with sqlite3.connect(DB_NAME) as conn:
+                conn.execute("UPDATE users SET is_2fa_enabled = 0 WHERE id = ?", (user_id,))
+                conn.commit()
+            is_enabled = 0
+            flash('Two-Factor Authentication Disabled.', 'info')
+
+    totp_uri = pyotp.totp.TOTP(secret).provisioning_uri(name=username, issuer_name='MySecureApp')
+    qr = qrcode.make(totp_uri)
+    buffered = io.BytesIO()
+    qr.save(buffered, format="PNG")
+    qr_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+
+    return render_template('profile.html', username=username, qr_code=qr_b64, is_2fa_enabled=is_enabled, secret=secret)
+
 @app.route('/logs')
 def view_logs():
     with sqlite3.connect(DB_NAME) as conn:
@@ -212,5 +290,10 @@ def view_logs():
     html = "<h2>Login Audit Log</h2><table border='1'><tr><th>ID</th><th>User</th><th>IP</th><th>Time</th><th>Status</th></tr>"
     for row in logs:
         html += f"<tr><td>{row[0]}</td><td>{row[1]}</td><td>{row[2]}</td><td>{row[3]}</td><td>{row[4]}</td></tr>"
-    html += "</table><br><a href='/login'>Back</a>"
+    html += "</table><br><a href='/profile'>Back to Profile</a>"
     return html
+
+@app.route('/logout')
+def logout():
+    session.clear()
+    return redirect(url_for('login'))

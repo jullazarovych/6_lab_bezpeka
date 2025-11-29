@@ -5,19 +5,41 @@ import random
 import string
 import secrets
 import io
+import os
 import pyotp
 import qrcode
 import base64
 from datetime import datetime, timedelta
+from dotenv import load_dotenv
 from flask import render_template, request, redirect, url_for, flash, session, send_file
 from flask_mail import Message
 from captcha.image import ImageCaptcha
+from authlib.integrations.flask_client import OAuth
 from app import app, mail
+
+load_dotenv()
+
+os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
 
 DB_NAME = 'users.db'
 
+app.secret_key = os.getenv('FLASK_SECRET_KEY', 'fallback_secret_key')
+
+oauth = OAuth(app)
+github = oauth.register(
+    name='github',
+    client_id=os.getenv('GITHUB_CLIENT_ID'),
+    client_secret=os.getenv('GITHUB_CLIENT_SECRET'),
+    access_token_url='https://github.com/login/oauth/access_token',
+    access_token_params=None,
+    authorize_url='https://github.com/login/oauth/authorize',
+    authorize_params=None,
+    api_base_url='https://api.github.com/',
+    client_kwargs={'scope': 'user:email'},
+)
+
 def init_db():
-    with sqlite3.connect(DB_NAME) as conn:
+    with sqlite3.connect(DB_NAME, timeout=10) as conn:
         c = conn.cursor()
         c.execute('''CREATE TABLE IF NOT EXISTS users 
                      (id INTEGER PRIMARY KEY AUTOINCREMENT, 
@@ -28,7 +50,8 @@ def init_db():
                       failed_attempts INTEGER DEFAULT 0,
                       lockout_until TIMESTAMP,
                       totp_secret TEXT,
-                      is_2fa_enabled INTEGER DEFAULT 0)''')
+                      is_2fa_enabled INTEGER DEFAULT 0,
+                      oauth_provider TEXT)''')
         
         c.execute('''CREATE TABLE IF NOT EXISTS login_logs
                      (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,23 +64,18 @@ def init_db():
 init_db()
 
 def log_attempt(username, ip, status):
-    with sqlite3.connect(DB_NAME) as conn:
+    with sqlite3.connect(DB_NAME, timeout=10) as conn:
         c = conn.cursor()
         c.execute("INSERT INTO login_logs (username, ip_address, attempt_time, status) VALUES (?, ?, ?, ?)",
                   (username, ip, datetime.now(), status))
         conn.commit()
 
 def validate_password(password):
-    if len(password) < 8:
-        return False
-    if not re.search(r"[a-z]", password):
-        return False
-    if not re.search(r"[A-Z]", password):
-        return False
-    if not re.search(r"\d", password):
-        return False
-    if not re.search(r"[ !@#$%^&*()_+\-=\[\]{};':\\|,.<>/?]", password):
-        return False
+    if len(password) < 8: return False
+    if not re.search(r"[a-z]", password): return False
+    if not re.search(r"[A-Z]", password): return False
+    if not re.search(r"\d", password): return False
+    if not re.search(r"[ !@#$%^&*()_+\-=\[\]{};':\\|,.<>/?]", password): return False
     return True
 
 @app.route('/')
@@ -81,49 +99,45 @@ def register():
 
         correct_captcha = session.get('captcha_code')
         if not correct_captcha or user_captcha.upper() != correct_captcha:
-            flash('Invalid CAPTCHA! Please try again.', 'error')
+            flash('Invalid CAPTCHA!', 'error')
             return redirect(url_for('register'))
 
         if not validate_password(password):
-            flash('Password is too weak! Requirements: 8+ chars, upper/lower case, digits, special symbols.', 'error')
+            flash('Password too weak.', 'error')
             return redirect(url_for('register'))
 
         hashed_pw = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt())
         activation_token = secrets.token_urlsafe(32)
 
         try:
-            with sqlite3.connect(DB_NAME) as conn:
+            with sqlite3.connect(DB_NAME, timeout=10) as conn:
                 c = conn.cursor()
                 c.execute("""INSERT INTO users (username, password_hash, is_active, activation_token, failed_attempts) 
                              VALUES (?, ?, 0, ?, 0)""", (username, hashed_pw, activation_token))
                 conn.commit()
 
             activate_url = url_for('activate_account', token=activation_token, _external=True)
-            
             try:
                 msg = Message("Account Activation", recipients=[username])
-                msg.body = f"To activate your account, please click the following link: {activate_url}"
+                msg.body = f"Link: {activate_url}"
                 mail.send(msg)
-                flash(f'Activation email sent to {username}.', 'info')
+                flash(f'Email sent to {username}.', 'info')
             except Exception as e:
-                print(f"\n{'='*40}")
-                print(f"SMTP ERROR (Test Mode): {e}")
-                print(f"ACTIVATION LINK: {activate_url}")
-                print(f"{'='*40}\n")
-                flash('Could not send email. Activation link printed to server console.', 'warning')
+                print(f"\n>>> ACTIVATION LINK: {activate_url} <<<\n")
+                flash('Email failed. Link in console.', 'warning')
 
             session.pop('captcha_code', None)
             return redirect(url_for('login'))
 
         except sqlite3.IntegrityError:
-            flash('User already exists.', 'error')
+            flash('User exists.', 'error')
             return redirect(url_for('register'))
 
     return render_template('register.html')
 
 @app.route('/activate/<token>')
 def activate_account(token):
-    with sqlite3.connect(DB_NAME) as conn:
+    with sqlite3.connect(DB_NAME, timeout=10) as conn:
         c = conn.cursor()
         c.execute("SELECT id FROM users WHERE activation_token = ?", (token,))
         user = c.fetchone()
@@ -131,11 +145,60 @@ def activate_account(token):
         if user:
             c.execute("UPDATE users SET is_active = 1, activation_token = NULL WHERE id = ?", (user[0],))
             conn.commit()
-            flash('Account successfully activated! You can now log in.', 'success')
+            flash('Account activated!', 'success')
         else:
-            flash('Invalid or expired activation link.', 'error')
-            
+            flash('Invalid link.', 'error')
     return redirect(url_for('login'))
+
+@app.route('/login/github')
+def login_github():
+    return github.authorize_redirect(url_for('authorize_github', _external=True))
+
+@app.route('/authorize/github')
+def authorize_github():
+    try:
+        token = github.authorize_access_token()
+        resp = github.get('user').json()
+        
+        github_username = resp.get('login')
+        
+        if not github_username:
+            flash('Could not fetch GitHub user details.', 'error')
+            return redirect(url_for('login'))
+
+        with sqlite3.connect(DB_NAME, timeout=10) as conn:
+            c = conn.cursor()
+            c.execute("SELECT id, is_2fa_enabled FROM users WHERE username = ?", (github_username,))
+            user_data = c.fetchone()
+
+            if user_data:
+                user_id = user_data[0]
+                is_2fa = user_data[1]
+                
+                if is_2fa == 1:
+                    session['pre_2fa_user_id'] = user_id
+                    return redirect(url_for('verify_2fa'))
+                
+                session['user_id'] = user_id
+                log_attempt(github_username, request.remote_addr, "SUCCESS (GitHub)")
+                return redirect(url_for('profile'))
+            
+            else:
+                dummy_hash = bcrypt.hashpw(b'oauth_user', bcrypt.gensalt())
+                c.execute("""INSERT INTO users (username, password_hash, is_active, failed_attempts, oauth_provider) 
+                             VALUES (?, ?, 1, 0, 'github')""", (github_username, dummy_hash))
+                user_id = c.lastrowid
+                conn.commit()
+                
+                session['user_id'] = user_id
+                log_attempt(github_username, request.remote_addr, "REGISTER (GitHub)")
+                flash('Account created via GitHub!', 'success')
+                return redirect(url_for('profile'))
+
+    except Exception as e:
+        flash(f'OAuth Error: {str(e)}', 'error')
+        return redirect(url_for('login'))
+
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -144,7 +207,7 @@ def login():
         password_candidate = request.form['password']
         user_ip = request.remote_addr
 
-        with sqlite3.connect(DB_NAME) as conn:
+        with sqlite3.connect(DB_NAME, timeout=10) as conn:
             c = conn.cursor()
             c.execute("""SELECT id, password_hash, is_active, failed_attempts, lockout_until, is_2fa_enabled 
                          FROM users WHERE username = ?""", (username,))
@@ -152,7 +215,7 @@ def login():
 
         if user_data is None:
             log_attempt(username, user_ip, "FAILURE - User not found")
-            flash('User not found or invalid credentials.', 'error')
+            flash('Invalid credentials.', 'error')
             return redirect(url_for('login'))
 
         user_id, stored_hash, is_active, failed_attempts, lockout_until, is_2fa_enabled = user_data
@@ -160,18 +223,15 @@ def login():
         if lockout_until:
             lockout_time = datetime.strptime(lockout_until, '%Y-%m-%d %H:%M:%S.%f')
             if datetime.now() < lockout_time:
-                wait_seconds = (lockout_time - datetime.now()).seconds
-                log_attempt(username, user_ip, "BLOCKED - Attempt during lockout")
-                flash(f'Account locked. Try again in {wait_seconds // 60} minutes.', 'error')
+                flash('Account locked.', 'error')
                 return redirect(url_for('login'))
 
         if bcrypt.checkpw(password_candidate.encode('utf-8'), stored_hash):
             if is_active == 0:
-                log_attempt(username, user_ip, "FAILURE - Account inactive")
-                flash('Account not activated! Check your email or console.', 'warning')
+                flash('Account not activated.', 'warning')
                 return redirect(url_for('login'))
 
-            with sqlite3.connect(DB_NAME) as conn:
+            with sqlite3.connect(DB_NAME, timeout=10) as conn:
                 c = conn.cursor()
                 c.execute("UPDATE users SET failed_attempts = 0, lockout_until = NULL WHERE id = ?", (user_id,))
                 conn.commit()
@@ -183,27 +243,20 @@ def login():
                 session['user_id'] = user_id
                 log_attempt(username, user_ip, "SUCCESS")
                 return redirect(url_for('profile'))
-        
         else:
             failed_attempts += 1
-            log_msg = "FAILURE - Bad password"
-            
-            with sqlite3.connect(DB_NAME) as conn:
-                c = conn.cursor()
-                
+            with sqlite3.connect(DB_NAME, timeout=10) as conn:
                 if failed_attempts >= 3:
                     lockout_time = datetime.now() + timedelta(minutes=15)
-                    c.execute("UPDATE users SET failed_attempts = ?, lockout_until = ? WHERE id = ?", 
-                              (failed_attempts, lockout_time, user_id))
-                    log_msg = "LOCKED OUT - 3 failed attempts"
-                    flash('Too many failed attempts! Account locked for 15 minutes.', 'error')
+                    conn.execute("UPDATE users SET failed_attempts = ?, lockout_until = ? WHERE id = ?", 
+                                 (failed_attempts, lockout_time, user_id))
+                    flash('Account locked for 15 min.', 'error')
                 else:
-                    c.execute("UPDATE users SET failed_attempts = ? WHERE id = ?", (failed_attempts, user_id))
-                    flash(f'Invalid password! Attempts remaining: {3 - failed_attempts}', 'error')
-                
+                    conn.execute("UPDATE users SET failed_attempts = ? WHERE id = ?", (failed_attempts, user_id))
+                    flash(f'Invalid password. Attempts left: {3 - failed_attempts}', 'error')
                 conn.commit()
             
-            log_attempt(username, user_ip, log_msg)
+            log_attempt(username, user_ip, "FAILURE - Bad password")
             return redirect(url_for('login'))
 
     return render_template('login.html')
@@ -217,7 +270,7 @@ def verify_2fa():
         code = request.form['code']
         user_id = session['pre_2fa_user_id']
 
-        with sqlite3.connect(DB_NAME) as conn:
+        with sqlite3.connect(DB_NAME, timeout=10) as conn:
             c = conn.cursor()
             c.execute("SELECT username, totp_secret FROM users WHERE id = ?", (user_id,))
             user = c.fetchone()
@@ -244,7 +297,7 @@ def profile():
 
     user_id = session['user_id']
 
-    with sqlite3.connect(DB_NAME) as conn:
+    with sqlite3.connect(DB_NAME, timeout=10) as conn:
         c = conn.cursor()
         c.execute("SELECT username, totp_secret, is_2fa_enabled FROM users WHERE id = ?", (user_id,))
         user_data = c.fetchone()
@@ -253,26 +306,26 @@ def profile():
 
     if not secret:
         secret = pyotp.random_base32()
-        with sqlite3.connect(DB_NAME) as conn:
+        with sqlite3.connect(DB_NAME, timeout=10) as conn:
             conn.execute("UPDATE users SET totp_secret = ? WHERE id = ?", (secret, user_id))
             conn.commit()
 
     if request.method == 'POST':
         action = request.form.get('action')
         if action == 'enable':
-            with sqlite3.connect(DB_NAME) as conn:
+            with sqlite3.connect(DB_NAME, timeout=10) as conn:
                 conn.execute("UPDATE users SET is_2fa_enabled = 1 WHERE id = ?", (user_id,))
                 conn.commit()
             is_enabled = 1
-            flash('Two-Factor Authentication Enabled!', 'success')
+            flash('2FA Enabled!', 'success')
         elif action == 'disable':
-            with sqlite3.connect(DB_NAME) as conn:
+            with sqlite3.connect(DB_NAME, timeout=10) as conn:
                 conn.execute("UPDATE users SET is_2fa_enabled = 0 WHERE id = ?", (user_id,))
                 conn.commit()
             is_enabled = 0
-            flash('Two-Factor Authentication Disabled.', 'info')
+            flash('2FA Disabled.', 'info')
 
-    totp_uri = pyotp.totp.TOTP(secret).provisioning_uri(name=username, issuer_name='MySecureApp')
+    totp_uri = pyotp.totp.TOTP(secret).provisioning_uri(name=username, issuer_name='FlaskLab')
     qr = qrcode.make(totp_uri)
     buffered = io.BytesIO()
     qr.save(buffered, format="PNG")
@@ -282,15 +335,15 @@ def profile():
 
 @app.route('/logs')
 def view_logs():
-    with sqlite3.connect(DB_NAME) as conn:
+    with sqlite3.connect(DB_NAME, timeout=10) as conn:
         c = conn.cursor()
         c.execute("SELECT * FROM login_logs ORDER BY attempt_time DESC")
         logs = c.fetchall()
     
-    html = "<h2>Login Audit Log</h2><table border='1'><tr><th>ID</th><th>User</th><th>IP</th><th>Time</th><th>Status</th></tr>"
+    html = "<h2>Audit Logs</h2><table border='1'><tr><th>ID</th><th>User</th><th>IP</th><th>Time</th><th>Status</th></tr>"
     for row in logs:
         html += f"<tr><td>{row[0]}</td><td>{row[1]}</td><td>{row[2]}</td><td>{row[3]}</td><td>{row[4]}</td></tr>"
-    html += "</table><br><a href='/profile'>Back to Profile</a>"
+    html += "</table><br><a href='/profile'>Back</a>"
     return html
 
 @app.route('/logout')

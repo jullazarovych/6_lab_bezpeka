@@ -1,36 +1,54 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Registration</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .card { background: white; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 100%; max-width: 380px; text-align: center; }
+        h2 { margin-bottom: 20px; color: #333; }
+        input { width: 100%; padding: 12px; margin: 8px 0 5px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; transition: 0.3s; }
+        input:focus { border-color: #007bff; outline: none; }
+        button { width: 100%; padding: 12px; background-color: #28a745; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 16px; font-weight: 600; margin-top: 15px; transition: 0.3s;}
+        button:hover { background-color: #218838; }
+        .requirements { font-size: 11px; color: #666; text-align: left; margin-bottom: 15px; display: block; line-height: 1.4; }
+        .captcha-box { background: #f9f9f9; padding: 10px; border-radius: 8px; margin-top: 10px; border: 1px solid #eee; }
+        .captcha-box img { max-width: 100%; border-radius: 4px; }
+        .links { margin-top: 20px; font-size: 14px; }
+        a { color: #007bff; text-decoration: none; }
+        .alert { padding: 10px; margin-bottom: 15px; border-radius: 6px; font-size: 14px; }
+        .alert-error { background-color: #fce8e6; color: #c53030; }
+    </style>
 </head>
 <body>
-    <h2>Registration</h2>
-    
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            <ul>
-            {% for category, message in messages %}
-                <li style="color: {{ 'red' if category == 'error' else 'green' }}">{{ message }}</li>
-            {% endfor %}
-            </ul>
-        {% endif %}
-    {% endwith %}
+    <div class="card">
+        <h2>Create Account</h2>
+        
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ category }}">{{ message }}</div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
 
-    <form method="POST">
-        <label>Login:</label><br>
-        <input type="text" name="username" required><br><br>
-        
-        <label>Password:</label><br>
-        <input type="password" name="password" required><br>
-        <small style="color: grey;">Requirements: >8 characters, A-Z, a-z, 0-9, special character</small><br><br>
-        
-        <label>Перевірка на бота:</label><br>
-        <img src="{{ url_for('captcha_image') }}" alt="CAPTCHA" style="border: 1px solid #ccc; margin-bottom: 5px;"><br>
-        <label>Введіть символи з картинки:</label><br>
-        <input type="text" name="captcha" required autocomplete="off"><br><br>
-        <button type="submit">Register</button>
-    </form>
-    <p>Already have an account?<a href="{{ url_for('login') }}">Log in</a></p>
+        <form method="POST">
+            <input type="text" name="username" placeholder="Username / Email" required>
+            
+            <input type="password" name="password" placeholder="Password" required>
+            <span class="requirements">Min 8 chars, uppercase, lowercase, digit, symbol.</span>
+            
+            <div class="captcha-box">
+                <img src="{{ url_for('captcha_image') }}" alt="CAPTCHA">
+                <input type="text" name="captcha" placeholder="Enter characters from image" required autocomplete="off" style="margin-top: 10px;">
+            </div>
+
+            <button type="submit">Register</button>
+        </form>
+        <div class="links">
+            Already have an account? <a href="{{ url_for('login') }}">Log in</a>
+        </div>
+    </div>
 </body>
 </html>

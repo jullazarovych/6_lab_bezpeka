@@ -51,7 +51,9 @@ def init_db():
                       lockout_until TIMESTAMP,
                       totp_secret TEXT,
                       is_2fa_enabled INTEGER DEFAULT 0,
-                      oauth_provider TEXT)''')
+                      oauth_provider TEXT,
+                      reset_token TEXT,
+                      reset_token_expiry TIMESTAMP)''')
         
         c.execute('''CREATE TABLE IF NOT EXISTS login_logs
                      (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -150,6 +152,78 @@ def activate_account(token):
             flash('Invalid link.', 'error')
     return redirect(url_for('login'))
 
+
+@app.route('/forgot-password', methods=['GET', 'POST'])
+def forgot_password():
+    if request.method == 'POST':
+        username = request.form['username']
+        
+        with sqlite3.connect(DB_NAME, timeout=10) as conn:
+            c = conn.cursor()
+            c.execute("SELECT id FROM users WHERE username = ?", (username,))
+            user = c.fetchone()
+            
+            if user:
+                token = secrets.token_urlsafe(32)
+                expiry = datetime.now() + timedelta(minutes=15)
+                
+                c.execute("UPDATE users SET reset_token = ?, reset_token_expiry = ? WHERE id = ?", 
+                          (token, expiry, user[0]))
+                conn.commit()
+                
+                reset_url = url_for('reset_password', token=token, _external=True)
+                
+                try:
+                    msg = Message("Password Reset Request", recipients=[username])
+                    msg.body = f"To reset your password, click here (valid for 15 mins): {reset_url}"
+                    mail.send(msg)
+                    flash(f'Reset link sent to {username}', 'info')
+                except Exception as e:
+                    print(f"\n>>> RESET LINK: {reset_url} <<<\n")
+                    flash('Email failed. Link in console.', 'warning')
+            else:
+                flash(f'If {username} exists, a reset link has been sent.', 'info')
+                
+        return redirect(url_for('login'))
+        
+    return render_template('forgot_password.html')
+
+@app.route('/reset-password/<token>', methods=['GET', 'POST'])
+def reset_password(token):
+    if request.method == 'POST':
+        password = request.form['password']
+        
+        if not validate_password(password):
+            flash('Password too weak.', 'error')
+            return redirect(request.url) 
+
+        with sqlite3.connect(DB_NAME, timeout=10) as conn:
+            c = conn.cursor()
+            c.execute("SELECT id, reset_token_expiry FROM users WHERE reset_token = ?", (token,))
+            user = c.fetchone()
+            
+            if not user:
+                flash('Invalid or expired token.', 'error')
+                return redirect(url_for('login'))
+            
+            user_id = user[0]
+            expiry_str = user[1]
+            
+            expiry_time = datetime.strptime(expiry_str, '%Y-%m-%d %H:%M:%S.%f')
+            if datetime.now() > expiry_time:
+                flash('Token has expired. Please request a new one.', 'error')
+                return redirect(url_for('forgot_password'))
+            
+            hashed_pw = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt())
+            c.execute("UPDATE users SET password_hash = ?, reset_token = NULL, reset_token_expiry = NULL WHERE id = ?", 
+                      (hashed_pw, user_id))
+            conn.commit()
+            
+            flash('Password has been reset successfully. Please login.', 'success')
+            return redirect(url_for('login'))
+
+    return render_template('reset_password.html')
+
 @app.route('/login/github')
 def login_github():
     return github.authorize_redirect(url_for('authorize_github', _external=True))
@@ -159,7 +233,6 @@ def authorize_github():
     try:
         token = github.authorize_access_token()
         resp = github.get('user').json()
-        
         github_username = resp.get('login')
         
         if not github_username:
@@ -174,25 +247,20 @@ def authorize_github():
             if user_data:
                 user_id = user_data[0]
                 is_2fa = user_data[1]
-                
                 if is_2fa == 1:
                     session['pre_2fa_user_id'] = user_id
                     return redirect(url_for('verify_2fa'))
-                
                 session['user_id'] = user_id
                 log_attempt(github_username, request.remote_addr, "SUCCESS (GitHub)")
                 return redirect(url_for('profile'))
-            
             else:
                 dummy_hash = bcrypt.hashpw(b'oauth_user', bcrypt.gensalt())
                 c.execute("""INSERT INTO users (username, password_hash, is_active, failed_attempts, oauth_provider) 
                              VALUES (?, ?, 1, 0, 'github')""", (github_username, dummy_hash))
                 user_id = c.lastrowid
                 conn.commit()
-                
                 session['user_id'] = user_id
                 log_attempt(github_username, request.remote_addr, "REGISTER (GitHub)")
-                flash('Account created via GitHub!', 'success')
                 return redirect(url_for('profile'))
 
     except Exception as e:

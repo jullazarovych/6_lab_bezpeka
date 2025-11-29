@@ -2,27 +2,38 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>2FA Verification</title>
     <style>
-        body { font-family: sans-serif; padding: 40px; text-align: center;}
+        body { font-family: 'Segoe UI', sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .card { background: white; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 100%; max-width: 350px; text-align: center; }
+        h2 { margin-bottom: 10px; color: #333; }
+        p { color: #666; font-size: 14px; margin-bottom: 20px; }
+        input { width: 150px; padding: 12px; font-size: 20px; letter-spacing: 5px; text-align: center; margin-bottom: 20px; border: 1px solid #ddd; border-radius: 6px; }
+        input:focus { border-color: #007bff; outline: none; }
+        button { width: 100%; padding: 12px; background-color: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 16px; font-weight: 600; transition: 0.3s; }
+        button:hover { background-color: #0056b3; }
+        .alert { padding: 10px; margin-bottom: 15px; border-radius: 6px; font-size: 14px; background-color: #fce8e6; color: #c53030; }
     </style>
 </head>
 <body>
-    <h2>Two-Factor Authentication</h2>
-    <p>Please enter the 6-digit code from your authenticator app:</p>
-    
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            {% for category, message in messages %}
-                <p style="color: red;">{{ message }}</p>
-            {% endfor %}
-        {% endif %}
-    {% endwith %}
+    <div class="card">
+        <h2>Security Check</h2>
+        <p>Please enter the 6-digit code from your authenticator app.</p>
+        
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert">{{ message }}</div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
 
-    <form method="POST">
-        <input type="text" name="code" placeholder="123456" required autofocus autocomplete="off" style="font-size: 18px; padding: 5px; text-align: center; width: 150px;">
-        <br><br>
-        <button type="submit" style="padding: 10px 20px; font-size: 16px;">Verify</button>
-    </form>
+        <form method="POST">
+            <input type="text" name="code" placeholder="123456" maxlength="6" required autofocus autocomplete="off">
+            <br>
+            <button type="submit">Verify</button>
+        </form>
+    </div>
 </body>
 </html>

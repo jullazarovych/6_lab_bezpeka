@@ -2,55 +2,73 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>User Profile</title>
     <style>
-        body { font-family: sans-serif; padding: 20px; }
-        .container { border: 1px solid #ccc; padding: 20px; width: 450px; margin-top: 20px; border-radius: 5px; }
-        .success { color: green; } 
-        .error { color: red; }
-        .info { color: blue; }
+        body { font-family: 'Segoe UI', sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .card { background: white; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 100%; max-width: 500px; text-align: center; }
+        h1 { font-size: 24px; color: #333; margin-bottom: 10px; }
+        h3 { color: #555; border-bottom: 1px solid #eee; padding-bottom: 10px; margin-bottom: 20px; }
+        .status-badge { padding: 5px 10px; border-radius: 20px; font-size: 12px; font-weight: bold; text-transform: uppercase; }
+        .status-enabled { background: #e6fffa; color: #22543d; }
+        .status-disabled { background: #fce8e6; color: #c53030; }
+        .qr-section { background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0; border: 1px dashed #ccc; }
+        button { padding: 10px 20px; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 14px; transition: 0.3s; }
+        .btn-enable { background-color: #28a745; color: white; }
+        .btn-enable:hover { background-color: #218838; }
+        .btn-disable { background-color: #dc3545; color: white; }
+        .btn-disable:hover { background-color: #c82333; }
+        .nav-links { margin-top: 30px; display: flex; justify-content: center; gap: 20px; }
+        a { color: #6c757d; text-decoration: none; font-size: 14px; transition: 0.3s; }
+        a:hover { color: #333; }
+        .alert { padding: 10px; margin-bottom: 15px; border-radius: 6px; font-size: 14px; }
+        .alert-success { background-color: #d4edda; color: #155724; }
+        .alert-info { background-color: #cce5ff; color: #004085; }
     </style>
 </head>
 <body>
-    <h1>Welcome, {{ username }}!</h1>
-    
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            {% for category, message in messages %}
-                <p class="{{ category }}">{{ message }}</p>
-            {% endfor %}
-        {% endif %}
-    {% endwith %}
+    <div class="card">
+        <h1>Welcome, {{ username }}!</h1>
+        
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ category }}">{{ message }}</div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
 
-    <div class="container">
         <h3>Security Settings (2FA)</h3>
         
         <p>Status: 
             {% if is_2fa_enabled %}
-                <strong style="color: green;">ENABLED</strong>
+                <span class="status-badge status-enabled">Enabled</span>
             {% else %}
-                <strong style="color: red;">DISABLED</strong>
+                <span class="status-badge status-disabled">Disabled</span>
             {% endif %}
         </p>
 
         {% if not is_2fa_enabled %}
-            <p>1. Install Google Authenticator on your phone.</p>
-            <p>2. Scan this QR code:</p>
-            <img src="data:image/png;base64, {{ qr_code }}" width="200" style="border: 1px solid #eee"><br>
-            <small>Or enter key manually: {{ secret }}</small>
+            <div class="qr-section">
+                <p style="margin-top:0;">1. Install Google Authenticator.</p>
+                <p>2. Scan this QR code:</p>
+                <img src="data:image/png;base64, {{ qr_code }}" width="180"><br>
+                <div style="font-family: monospace; background: #eee; padding: 5px; margin-top: 10px; font-size: 12px; display: inline-block;">{{ secret }}</div>
+            </div>
         {% endif %}
 
-        <form method="POST" style="margin-top: 20px;">
+        <form method="POST">
             {% if is_2fa_enabled %}
-                <button type="submit" name="action" value="disable" style="background: #ffcccc; padding: 5px 10px;">Disable 2FA</button>
+                <button type="submit" name="action" value="disable" class="btn-disable">Disable 2FA</button>
             {% else %}
-                <button type="submit" name="action" value="enable" style="background: #ccffcc; padding: 5px 10px;">Enable 2FA</button>
+                <button type="submit" name="action" value="enable" class="btn-enable">Enable 2FA</button>
             {% endif %}
         </form>
-    </div>
 
-    <br>
-    <a href="/logs">View Audit Logs (Admin)</a><br><br>
-    <a href="/logout">Logout</a>
+        <div class="nav-links">
+            <a href="/logs">View Audit Logs</a>
+            <a href="/logout" style="color: #dc3545;">Logout</a>
+        </div>
+    </div>
 </body>
 </html>

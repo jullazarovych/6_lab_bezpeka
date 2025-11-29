@@ -2,42 +2,60 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Login</title>
     <style>
-        body { font-family: sans-serif; padding: 40px; text-align: center; }
-        form { display: inline-block; text-align: left; border: 1px solid #ccc; padding: 20px; border-radius: 8px; }
-        .btn-github { background-color: #333; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block; margin-top: 10px;}
-        input { margin-bottom: 10px; width: 200px; padding: 5px; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .card { background: white; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 100%; max-width: 350px; text-align: center; }
+        h2 { margin-bottom: 20px; color: #333; }
+        input { width: 100%; padding: 12px; margin: 8px 0 15px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; transition: 0.3s; }
+        input:focus { border-color: #007bff; outline: none; }
+        button { width: 100%; padding: 12px; background-color: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 16px; font-weight: 600; transition: 0.3s; }
+        button:hover { background-color: #0056b3; }
+        .btn-github { background-color: #24292e; display: block; text-decoration: none; color: white; padding: 12px; border-radius: 6px; margin-top: 10px; font-weight: 600; font-size: 14px; }
+        .btn-github:hover { background-color: #1a1e22; }
+        .links { margin-top: 15px; font-size: 14px; }
+        a { color: #007bff; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .alert { padding: 10px; margin-bottom: 15px; border-radius: 6px; font-size: 14px; text-align: left; }
+        .alert-error { background-color: #fce8e6; color: #c53030; }
+        .alert-info { background-color: #e8f4fd; color: #0c5460; }
+        .alert-success { background-color: #e6fffa; color: #22543d; }
+        .divider { margin: 20px 0; border-top: 1px solid #eee; position: relative; }
+        .divider span { position: absolute; top: -10px; left: 50%; transform: translateX(-50%); background: white; padding: 0 10px; color: #777; font-size: 12px; }
     </style>
 </head>
 <body>
-    <h2>System Login</h2>
+    <div class="card">
+        <h2>System Login</h2>
 
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            <ul style="list-style: none; padding: 0;">
-            {% for category, message in messages %}
-                <li style="color: {{ 'red' if category == 'error' else 'blue' }};">{{ message }}</li>
-            {% endfor %}
-            </ul>
-        {% endif %}
-    {% endwith %}
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ category }}">{{ message }}</div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
 
-    <form method="POST">
-        <label>Username:</label><br>
-        <input type="text" name="username" required><br>
+        <form method="POST">
+            <input type="text" name="username" placeholder="Username" required>
+            <input type="password" name="password" placeholder="Password" required>
+            <button type="submit">Login</button>
+        </form>
+
+        <div class="links" style="margin-top: 10px; text-align: right;">
+            <a href="{{ url_for('forgot_password') }}">Forgot Password?</a>
+        </div>
         
-        <label>Password:</label><br>
-        <input type="password" name="password" required><br><br>
-        
-        <button type="submit" style="padding: 5px 15px;">Login</button>
-    </form>
-    
-    <div style="margin-top: 20px; border-top: 1px solid #eee; padding-top: 20px;">
-        <p>Or sign in with:</p>
-        <a href="/login/github" class="btn-github">Login with GitHub</a>
+        <div class="divider">
+            <span>OR</span>
+        </div>
+
+        <a href="/login/github" class="btn-github">Sign in with GitHub</a>
+
+        <div class="links" style="margin-top: 20px;">
+            No account? <a href="/register">Register</a>
+        </div>
     </div>
-
-    <p style="margin-top: 20px;">No account? <a href="/register">Register</a></p>
 </body>
 </html>
